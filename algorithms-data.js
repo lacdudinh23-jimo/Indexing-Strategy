@@ -1,6 +1,3 @@
-// Dữ liệu kiến thức và đặc tính của 4 thuật toán chỉ mục (B-tree, Hash, Full-Text, R-tree)
-// File này lưu trữ dữ liệu tĩnh, giúp script.js gọn gàng và chỉ tập trung vào xử lý logic / UI.
-
 const ALGORITHMS = {
   btree: {
     name: 'B-tree Index',
@@ -22,30 +19,45 @@ const ALGORITHMS = {
     name: 'Hash Index',
     badge: 'Đang hoạt động',
     ready: true,
-    summary: '<strong>Hash Index</strong> sử dụng bảng băm (Hash Table) để ánh xạ khoá tìm kiếm trực tiếp vào địa chỉ bản ghi, đạt độ phức tạp lý tưởng <code>O(1)</code> cho phép so sánh bằng.',
+    summary: '<strong>Hash Index</strong> dùng hàm băm để ánh xạ giá trị khoá thành địa chỉ ô nhớ trên bảng băm (thực nghiệm qua <code>ENGINE=MEMORY</code>), cho phép truy xuất chính xác với toán tử <code>=</code> ở độ phức tạp <code>O(1)</code> nhưng không hỗ trợ sắp xếp hay tìm theo khoảng.',
     pros: [
-      'Tốc độ cực nhanh đối với phép so sánh bằng chính xác (<code>=</code> hoặc <code>&lt;=&gt;</code>).',
-      'Rất phù hợp cho các khoá định danh duy nhất (ISBN, Mã sản phẩm, ID).'
+      'Truy xuất chính xác với phép so sánh bằng (<code>=</code>) ở độ phức tạp lý tưởng <code>O(1)</code>.',
+      'Phù hợp cho tra cứu điểm (point lookup) theo khoá định danh như ISBN hoặc mã định danh.'
     ],
     cons: [
-      'Hoàn toàn không hỗ trợ tìm kiếm khoảng (<code>BETWEEN</code>, <code>&lt;</code>, <code>&gt;</code>).',
-      'Không hỗ trợ sắp xếp kết quả (<code>ORDER BY</code>).',
-      'Dễ bị suy giảm hiệu năng nếu xảy ra xung đột băm (Hash collision).'
+      'Không hỗ trợ tìm theo khoảng (<code>BETWEEN</code>, <code>&lt;</code>, <code>&gt;</code>) và không hỗ trợ sắp xếp (<code>ORDER BY</code>).',
+      'Xung đột băm (hash collision) làm suy giảm hiệu năng khi nhiều khoá rơi vào cùng bucket.',
+      'Trên MySQL/MariaDB, tạo Hash Index tường minh gắn với bảng <code>MEMORY</code> (dữ liệu nằm trên RAM).'
     ]
   },
   fulltext: {
-    name: 'Full-Text Index',
+    name: 'Full-Text Index (Inverted Index & BM25)',
     badge: 'Đang hoạt động',
     ready: true,
-    summary: '<strong>Full-Text Index</strong> phân tách văn bản thành các từ tố (tokens) và lập danh mục chỉ mục đảo (Inverted Index), cho phép tìm kiếm từ ngữ tự nhiên cực nhanh thay vì quét chậm bằng <code>LIKE \'%...%\'</code>.',
+    summary: '<strong>Full-Text Index</strong> phân tách văn bản thành từng từ vựng (tokenization), loại bỏ từ dừng (stopwords), xây dựng bảng chỉ mục nghịch đảo (Inverted Index) trỏ ngược về danh sách bản ghi và tính điểm độ phù hợp bằng thuật toán <strong>BM25</strong> (TF-IDF cải tiến chuẩn hóa theo độ dài tài liệu).',
     pros: [
-      'Tìm kiếm từ đơn hoặc cụm từ tức thì bằng cú pháp <code>MATCH(...) AGAINST(...)</code>.',
-      'Tốc độ vượt trội (nhanh hơn hàng chục đến hàng trăm lần) so với quét tuần tự <code>LIKE \'%từ%\'</code>.',
+      'Tìm kiếm từ đơn, cụm từ hoặc câu tự nhiên tức thì bằng cú pháp <code>MATCH(...) AGAINST(...)</code> thay vì quét chậm <code>LIKE \'%...%\'</code>.',
+      'Tự động tính điểm độ liên quan <strong>BM25</strong> trong <code>NATURAL LANGUAGE MODE</code> để xếp hạng kết quả khớp nhất lên đầu.',
       'Hỗ trợ tìm kiếm theo toán tử Boolean (<code>+từ_bắt_buộc</code>, <code>-từ_loại_trừ</code>, <code>"cụm từ"</code>).'
     ],
     cons: [
       'Chỉ áp dụng cho các cột kiểu chuỗi văn bản (<code>VARCHAR</code>, <code>TEXT</code>).',
-      'Tốn tài nguyên tạo và cập nhật danh mục từ tố đảo; bỏ qua các từ dừng (stopwords).'
+      'Tốn tài nguyên tạo và cập nhật danh mục từ tố đảo; bỏ qua các từ dừng (stopwords) và từ ngắn dưới ngưỡng cấu hình.'
+    ]
+  },
+  keyset: {
+    name: 'Keyset Pagination (Phân trang bằng con trỏ)',
+    badge: 'Đang hoạt động',
+    ready: true,
+    summary: '<strong>Keyset Pagination</strong> (Seek Method) thay thế cú pháp <code>LIMIT offset, count</code> truyền thống bằng điều kiện lọc theo mốc khóa cuối cùng của trang trước (<code>WHERE id &gt; last_id LIMIT 20</code>), giúp cây <strong>B+ Tree</strong> nhảy thẳng đến trang dữ liệu ở độ phức tạp <code>O(log n)</code> thay vì đếm bỏ qua hàng triệu bản ghi đầu.',
+    pros: [
+      'Hiệu năng ổn định tuyệt đối <code>O(log n)</code> bất kể đang xem trang đầu hay trang sâu cuối bảng.',
+      'Tránh lỗi trùng lặp hoặc bỏ sót bản ghi khi dữ liệu có thêm/xóa dòng mới trong lúc người dùng đang chuyển trang.',
+      'Tận dụng trực tiếp <code>PRIMARY KEY</code> hoặc <code>UNIQUE INDEX</code> sẵn có mà không tốn thêm dung lượng.'
+    ],
+    cons: [
+      'Không hỗ trợ nhảy trực tiếp tới một số trang bất kỳ (ví dụ bấm thẳng trang 500), phù hợp với nút <em>Trang trước / Trang sau</em> hoặc cuộn vô hạn.',
+      'Cột làm con trỏ bắt buộc phải có tính duy nhất và được sắp xếp đồng nhất.'
     ]
   },
   rtree: {
@@ -63,7 +75,6 @@ const ALGORITHMS = {
       'Chi phí tính toán tái cấu trúc cây khi chèn/sửa/xoá (INSERT/UPDATE) dữ liệu không gian tương đối cao.'
     ]
   },
-  // ===== PHẦN 4 (SARGable Query) + PHẦN 9 (Multi-Range Read) =====
   sargable: {
     name: 'SARGable Query',
     badge: 'Đang hoạt động',
@@ -129,19 +140,19 @@ const ALGORITHMS = {
     ]
   },
   cbo: {
-    name: 'Cost-Based Optimizer & JOIN không Index',
+    name: 'Cost-Based Optimizer & Hash Join',
     badge: 'Đang hoạt động',
     ready: true,
-    summary: '<strong>Cost-Based Optimizer (CBO)</strong> dùng số dòng và số giá trị phân biệt (NDV) để ước lượng kết quả JOIN. Demo áp dụng quy hoạch động (DP) để chọn thứ tự nối ba bảng tạm không có index, rồi so sánh với thứ tự cố định. Cỡ mẫu được giới hạn để chạy ổn định trên MariaDB/XAMPP.',
+    summary: '<strong>Cost-Based Optimizer (CBO)</strong> sử dụng quy hoạch động kết hợp thống kê phân phối dữ liệu (số dòng, NDV) để tìm thứ tự nối bảng ít tốn chi phí nhất, sau đó nạp bảng nhỏ vào bảng băm trên RAM để đối chiếu <code>O(1)</code> khi các cột nối không có Index.',
     pros: [
-      'DP xét các cách nhóm và nối bảng dựa trên số liệu thực tế thay vì chỉ theo thứ tự ban đầu.',
-      'Hiển thị thống kê, chi phí ước lượng, thời gian chạy và EXPLAIN của hai thứ tự JOIN.',
-      'Dùng STRAIGHT_JOIN để đảm bảo DB thực thi đúng thứ tự đang được so sánh.'
+      'Quy hoạch động đánh giá các thứ tự JOIN dựa trên thống kê kích thước và độ chọn lọc thay vì thứ tự cố định.',
+      'Nạp bảng nhỏ vào cấu trúc băm trên RAM giúp đối chiếu khóa nối nhanh khi cột nối chưa có Index.',
+      'Hỗ trợ cả kịch bản so sánh thứ tự JOIN bằng quy hoạch động và thực nghiệm đối chiếu trên bảng băm RAM.'
     ],
     cons: [
-      'Ước lượng dựa trên NDV và giả định phân bố dữ liệu; kết quả có thể lệch khi dữ liệu thực tế bị skew.',
-      'MariaDB 10.4 thường dùng nested-loop/block nested-loop khi JOIN không có index; EXPLAIN cho biết thuật toán thực tế.',
-      'Đây là mô hình CBO minh họa, không thay thế optimizer nội bộ; Hash Join phụ thuộc phiên bản và engine DB.'
+      'Ước lượng chi phí phụ thuộc độ chính xác của thống kê và phân bố dữ liệu thực tế.',
+      'MariaDB/MySQL có cơ chế thực thi JOIN riêng trong <code>EXPLAIN</code> nên phần nạp bảng nhỏ vào Hash trên RAM được minh họa kết hợp với bảng <code>MEMORY</code>.',
+      'Cần chú ý giới hạn bộ nhớ RAM khi nạp bảng băm cho tập dữ liệu lớn.'
     ]
   }
 };

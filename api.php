@@ -5,7 +5,6 @@ require_once __DIR__ . '/scenarios.php';
 header('Content-Type: application/json; charset=utf-8');
 set_time_limit(0);
 
-// Xuất kết quả JSON và kết thúc request
 function out($d, $code = 200)
 {
   http_response_code($code);
@@ -13,7 +12,6 @@ function out($d, $code = 200)
   exit;
 }
 
-// Lấy kế hoạch thực thi câu lệnh SQL (EXPLAIN query)
 function plan($db, $sql)
 {
   $r = $db->query('EXPLAIN ' . $sql);
@@ -25,13 +23,12 @@ function plan($db, $sql)
   return implode("\n", $lines);
 }
 
-// Chạy lặp tới khi đủ ~300ms để đo chính xác cả truy vấn rất nhanh, bù trừ round-trip
 function bench($db, $mk, $min)
 {
   $r = $db->query($mk());
   if (!$r) out(['error' => 'Lỗi chạy truy vấn benchmark: ' . $db->error], 500);
   $r->fetch_all();
-  $r->free(); // Chạy nóng (warm-up) bỏ qua kết quả đầu
+  $r->free();
   $n = 0;
   $rows = 0;
   $t0 = hrtime(true);
@@ -47,16 +44,13 @@ function bench($db, $mk, $min)
   return ['ms' => $el / $n, 'n' => $n, 'rows' => (int)round($rows / $n)];
 }
 
-// ================= ENGINE ĐO CHO CÁC CHẾ ĐỘ SO SÁNH ĐẶC BIỆT =================
-// Dùng cho các kịch bản có khóa 'mode' trong scenarios.php; tái sử dụng plan() và bench() ở trên.
-
 function runSpecialMode($db, $algoKey, $algo, $scKey, $sc, $n)
 {
   $mode = $sc['mode'];
   if ($mode === 'query_compare')  return runQueryCompare($db, $algoKey, $algo, $scKey, $sc, $n);
   if ($mode === 'switch_compare') return runSwitchCompare($db, $algoKey, $algo, $scKey, $sc, $n);
-  if ($mode === 'index_compare') return runIndexCompare($db, $algoKey, $algo, $scKey, $sc, $n);
-  if ($mode === 'cbo_join') return runCboJoinBenchmark($db, $algoKey, $algo, $scKey, $sc, $n);
+  if ($mode === 'index_compare')  return runIndexCompare($db, $algoKey, $algo, $scKey, $sc, $n);
+  if ($mode === 'cbo_join')       return runCboJoinBenchmark($db, $algoKey, $algo, $scKey, $sc, $n);
   out(['error' => 'Mode không hợp lệ'], 400);
 }
 
@@ -91,9 +85,9 @@ function cboDynamicPlan($stats)
       $isCheaperTie = $hasExistingPlan && abs($cost - $dp[$nextMask]['cost']) < 1e-9 && $candidateStartsSmaller;
       if ($isLowerCost || $isCheaperTie) {
         $dp[$nextMask] = [
-          'cost' => $cost,
-          'rows' => $joined['rows'],
-          'ndv' => $joined['ndv'],
+          'cost'  => $cost,
+          'rows'  => $joined['rows'],
+          'ndv'   => $joined['ndv'],
           'order' => $candidateOrder,
         ];
       }
@@ -111,7 +105,7 @@ function cboFixedOrderCost($stats, $order)
     $plan = [
       'cost' => $plan['cost'] + $plan['rows'] + $next['rows'] + $joined['rows'],
       'rows' => $joined['rows'],
-      'ndv' => $joined['ndv'],
+      'ndv'  => $joined['ndv'],
     ];
   }
   return $plan['cost'];
@@ -233,19 +227,20 @@ function indexColumnsSql($sc)
 
 function createIndexSql($sc)
 {
+  $table = $sc['table'] ?? 'books';
   $idx = $sc['index'];
   $cols = indexColumnsSql($sc);
   $type = $sc['index_type'] ?? 'USING BTREE';
-  if ($type === 'FULLTEXT') return "CREATE FULLTEXT INDEX `$idx` ON books($cols)";
-  if ($type === 'SPATIAL') return "CREATE SPATIAL INDEX `$idx` ON books($cols)";
-  return "CREATE INDEX `$idx` $type ON books($cols)";
+  if ($type === 'FULLTEXT') return "CREATE FULLTEXT INDEX `$idx` ON `$table`($cols)";
+  if ($type === 'SPATIAL')  return "CREATE SPATIAL INDEX `$idx` ON `$table`($cols)";
+  return "CREATE INDEX `$idx` $type ON `$table`($cols)";
 }
 
-// Tạo index và trả về thời gian build (ms). Báo lỗi JSON nếu thất bại.
 function buildIndexTimed($db, $sc)
 {
+  $table = $sc['table'] ?? 'books';
   $idx = $sc['index'];
-  $db->query("DROP INDEX `$idx` ON books"); // đảm bảo sạch (bỏ qua lỗi nếu chưa có)
+  $db->query("DROP INDEX `$idx` ON `$table`");
   $t = hrtime(true);
   if (!$db->query(createIndexSql($sc))) {
     out(['error' => 'Lỗi tạo index: ' . $db->error], 500);
@@ -253,31 +248,62 @@ function buildIndexTimed($db, $sc)
   return (hrtime(true) - $t) / 1e6;
 }
 
-function indexBytes($db)
+function indexBytes($db, $table = 'books')
 {
   @$db->query('SET SESSION information_schema_stats_expiry=0');
-  $q = $db->query("SELECT INDEX_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA='" . DB_NAME . "' AND TABLE_NAME='books'")->fetch_row();
+  $q = $db->query("SELECT INDEX_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA='" . DB_NAME . "' AND TABLE_NAME='$table'")->fetch_row();
   return (int)($q[0] ?? 0);
 }
 
-/* ---------- PHẦN 4: cùng index, khác cách viết câu SQL ---------- */
 function runQueryCompare($db, $algoKey, $algo, $scKey, $sc, $n)
 {
+  $table = $sc['table'] ?? 'books';
+  $useExistingPk = $sc['use_existing_pk'] ?? false;
+  $noIndexOnA = $sc['no_index_on_a'] ?? false;
+
+  if (isset($sc['setup']) && is_callable($sc['setup'])) {
+    $sc['setup']($db, $n);
+  }
+
   $sqlA = $sc['query_no_index']($n);
   $sqlB = $sc['query_with_index']($n, $sqlA);
   $mkA = fn() => $sqlA;
   $mkB = fn() => $sqlB;
 
-  $build = buildIndexTimed($db, $sc);
-  $db->query('ANALYZE TABLE books');
+  if ($useExistingPk) {
+    $build = 0.0;
+    $db->query("ANALYZE TABLE `$table`");
+    $planA = plan($db, $sqlA);
+    $A = bench($db, $mkA, 2);
+    $planB = plan($db, $sqlB);
+    $B = bench($db, $mkB, 50);
+    $size = indexBytes($db, $table);
+  } elseif ($noIndexOnA) {
+    $db->query('DROP INDEX `' . $sc['index'] . "` ON `$table`");
+    $db->query("ANALYZE TABLE `$table`");
+    $planA = plan($db, $sqlA);
+    $A = bench($db, $mkA, 2);
 
-  $planA = plan($db, $sqlA);
-  $A = bench($db, $mkA, 2);
-  $planB = plan($db, $sqlB);
-  $B = bench($db, $mkB, 50);
-  $size = indexBytes($db);
+    $build = buildIndexTimed($db, $sc);
+    $db->query("ANALYZE TABLE `$table`");
+    $planB = plan($db, $sqlB);
+    $B = bench($db, $mkB, 50);
+    $size = indexBytes($db, $table);
+    $db->query('DROP INDEX `' . $sc['index'] . "` ON `$table`");
+  } else {
+    $build = buildIndexTimed($db, $sc);
+    $db->query("ANALYZE TABLE `$table`");
+    $planA = plan($db, $sqlA);
+    $A = bench($db, $mkA, 2);
+    $planB = plan($db, $sqlB);
+    $B = bench($db, $mkB, 50);
+    $size = indexBytes($db, $table);
+    $db->query('DROP INDEX `' . $sc['index'] . "` ON `$table`");
+  }
 
-  $db->query('DROP INDEX ' . $sc['index'] . ' ON books');
+  if (isset($sc['teardown']) && is_callable($sc['teardown'])) {
+    $sc['teardown']($db);
+  }
 
   return [
     'algo' => $algoKey, 'algo_name' => $algo['label'], 'scenario' => $scKey, 'name' => $sc['name'],
@@ -287,23 +313,23 @@ function runQueryCompare($db, $algoKey, $algo, $scKey, $sc, $n)
     'n' => $n, 'A' => $A, 'B' => $B, 'build_ms' => $build, 'index_bytes' => $size,
     'planA' => $planA, 'planB' => $planB,
     'labelA' => $sc['labelA'], 'labelB' => $sc['labelB'],
-    'planTitleA' => 'EXPLAIN – câu bọc hàm (index có nhưng KHÔNG dùng được)',
-    'planTitleB' => 'EXPLAIN – câu đã viết lại SARGable',
-    'note' => 'Index ' . $sc['index'] . ' tồn tại ở cả hai phía; chỉ khác cách viết điều kiện WHERE.',
+    'planTitleA' => $sc['planTitleA'] ?? 'EXPLAIN – câu bọc hàm (index có nhưng KHÔNG dùng được)',
+    'planTitleB' => $sc['planTitleB'] ?? 'EXPLAIN – câu đã viết lại SARGable',
+    'note' => $sc['note'] ?? ('Index ' . $sc['index'] . ' tồn tại ở cả hai phía; chỉ khác cách viết điều kiện WHERE.'),
   ];
 }
 
-/* ---------- Composite index: so sánh thứ tự cột trên cùng truy vấn ---------- */
 function runIndexCompare($db, $algoKey, $algo, $scKey, $sc, $n)
 {
   $sql = $sc['query']($n);
   $measure = function ($definition) use ($db, $sql) {
+    $table = $definition['table'] ?? 'books';
     $build = buildIndexTimed($db, $definition);
-    $db->query('ANALYZE TABLE books');
+    $db->query("ANALYZE TABLE `$table`");
     $plan = plan($db, $sql);
     $result = bench($db, fn() => $sql, 50);
-    $size = indexBytes($db);
-    $db->query('DROP INDEX `' . $definition['index'] . '` ON books');
+    $size = indexBytes($db, $table);
+    $db->query('DROP INDEX `' . $definition['index'] . "` ON `$table`");
     return ['build_ms' => $build, 'plan' => $plan, 'result' => $result, 'size' => $size];
   };
 
@@ -326,9 +352,6 @@ function runIndexCompare($db, $algoKey, $algo, $scKey, $sc, $n)
   ];
 }
 
-/* ---------- PHẦN 9: cùng index, cùng kiểu truy vấn, bật/tắt MRR ---------- */
-
-// Đo xen kẽ A/B, mỗi lượt dùng khoảng ngẫu nhiên MỚI -> hai phía công bằng, không phía nào "hưởng cache" của phía kia.
 function benchPair($db, $mk, $swA, $swB, $minMs = 400, $minIter = 20, $maxIter = 3000)
 {
   $t = ['A' => 0.0, 'B' => 0.0];
@@ -336,7 +359,6 @@ function benchPair($db, $mk, $swA, $swB, $minMs = 400, $minIter = 20, $maxIter =
   $rows = ['A' => 0, 'B' => 0];
   $sw = ['A' => $swA, 'B' => $swB];
 
-  // warm-up: nạp metadata/plan, không tính vào kết quả
   foreach (['A', 'B'] as $arm) {
     if (!$db->query("SET SESSION optimizer_switch='" . $sw[$arm] . "'")) {
       out(['error' => 'Không thể cấu hình optimizer_switch: ' . $db->error], 500);
@@ -382,7 +404,6 @@ function runSwitchCompare($db, $algoKey, $algo, $scKey, $sc, $n)
     $swOn = 'index_condition_pushdown=on';
     $swReset = 'index_condition_pushdown=default';
   } else {
-    // MariaDB (mặc định của XAMPP) khác MySQL 8 ở dòng Extra của EXPLAIN
     $swOff = 'mrr=off';
     $swOn = $isMaria ? 'mrr=on,mrr_sort_keys=on,mrr_cost_based=off' : 'mrr=on,mrr_cost_based=off';
     $swReset = $isMaria ? 'mrr=default,mrr_sort_keys=default,mrr_cost_based=default' : 'mrr=default,mrr_cost_based=default';
@@ -433,10 +454,8 @@ function runSwitchCompare($db, $algoKey, $algo, $scKey, $sc, $n)
   ];
 }
 
-// ================= ROUTER ĐIỀU HƯỚNG REQUEST =================
 $action = $_POST['action'] ?? 'meta';
 
-// 1. Lấy thông tin số dòng và danh sách kịch bản truy vấn phân theo thuật toán
 if ($action === 'meta') {
   $scenarios = [];
   foreach ($ALGOS as $algoKey => $a) {
@@ -455,13 +474,11 @@ if ($action === 'meta') {
   ]);
 }
 
-// 2. Xóa và tạo lại bảng dữ liệu
 if ($action === 'reset') {
   if (!resetBooksTable($db)) out(['error' => $db->error], 500);
   out(['ok' => true]);
 }
 
-// 3. Sinh dữ liệu mẫu theo block (kèm toạ độ địa lý thực tế)
 if ($action === 'gen') {
   $from = max(1, (int)($_POST['from'] ?? 1));
   $to = (int)($_POST['to'] ?? 0);
@@ -490,7 +507,6 @@ if ($action === 'gen') {
   out(['ok' => true]);
 }
 
-// 4. Chạy benchmark so sánh có index và không có index
 if ($action === 'run') {
   $algoKey = $_POST['algo'] ?? 'btree';
   $scenarioKey = $_POST['scenario'] ?? '';
@@ -504,16 +520,17 @@ if ($action === 'run') {
   $n = dbRows($db);
   if ($n < 1) out(['error' => 'Chưa có dữ liệu. Bấm "Tạo lại dữ liệu mẫu" trước.'], 400);
 
-  // Các kịch bản có 'mode' (SARGable, MRR) dùng engine đo riêng (runSpecialMode) ở phần ENGINE ĐO phía trên
   if (isset($sc['mode'])) {
     out(runSpecialMode($db, $algoKey, $algo, $scenarioKey, $sc, $n));
   }
 
+  $table = $sc['table'] ?? 'books';
   $idx = $sc['index'];
-  $col = $sc['col'];
-  $idxType = $sc['index_type'] ?? 'USING BTREE';
 
-  // Chuẩn bị câu lệnh SQL
+  if (isset($sc['setup']) && is_callable($sc['setup'])) {
+    $sc['setup']($db, $n);
+  }
+
   if (isset($sc['query_no_index'])) {
     $sqlA = $sc['query_no_index']($n);
     $sqlB = $sc['query_with_index']($n, $sqlA);
@@ -525,31 +542,27 @@ if ($action === 'run') {
   $mkA = fn() => $sqlA;
   $mkB = fn() => $sqlB;
 
-  // Bước 1: Đo khi KHÔNG có index (Full Scan)
-  $db->query("DROP INDEX $idx ON books");
-  $db->query('ANALYZE TABLE books');
+  $db->query("DROP INDEX `$idx` ON `$table`");
+  $db->query("ANALYZE TABLE `$table`");
   $planA = plan($db, $mkA());
   $A = bench($db, $mkA, 2);
 
-  // Bước 2: Tạo index và đo thời gian build
   $t = hrtime(true);
   if (!$db->query(createIndexSql($sc))) {
     out(['error' => 'Lỗi tạo index: ' . $db->error], 500);
   }
   $build = (hrtime(true) - $t) / 1e6;
 
-  // Bước 3: Đo khi CÓ index
-  $db->query('ANALYZE TABLE books');
+  $db->query("ANALYZE TABLE `$table`");
   $planB = plan($db, $mkB());
   $B = bench($db, $mkB, 50);
 
-  // Bước 4: Lấy dung lượng index từ thông số hệ thống
-  @$db->query('SET SESSION information_schema_stats_expiry=0');
-  $q = $db->query("SELECT INDEX_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA='" . DB_NAME . "' AND TABLE_NAME='books'")->fetch_row();
-  $size = (int)($q[0] ?? 0);
+  $size = indexBytes($db, $table);
 
-  // Bước 5: Dọn dẹp index sau khi đo xong
-  $db->query("DROP INDEX `$idx` ON books");
+  $db->query("DROP INDEX `$idx` ON `$table`");
+  if (isset($sc['teardown']) && is_callable($sc['teardown'])) {
+    $sc['teardown']($db);
+  }
 
   out([
     'algo'        => $algoKey,

@@ -1,35 +1,6 @@
-// Frontend Controller for MySQL Indexing Demo
-// Xử lý toàn bộ tương tác người dùng, gọi API, theo dõi tiến trình và hiển thị trực quan kết quả đo lường.
-
-/**
- * ============================================================================
- * FRONTEND EXECUTION FLOW:
- * ============================================================================
- * 1. Khởi tạo (init):
- *    - Gán sự kiện click cho các nút: Sinh dữ liệu (#genBtn), Chạy thử (#runBtn), Xoá kết quả (#clearBtn).
- *    - Nạp danh mục thuật toán và kỹ thuật từ `algorithms-data.js` vào dropdown #algoSelect.
- *    - Đọc cấu hình từ `config.json` (nếu có).
- *    - Gọi `api('meta')` để kiểm tra kết nối DB, lấy số dòng hiện có và nạp các kịch bản tương ứng.
- * 
- * 2. Thay đổi thuật toán (updateSelectedAlgorithm):
- *    - Đọc dữ liệu từ `ALGORITHMS` (trong algorithms-data.js) và render lý thuyết (Điểm mạnh / Hạn chế) vào #algoBody.
- *    - Nạp danh sách kịch bản (Scenarios) tương ứng vào dropdown #scn.
- * 
- * 3. Sinh dữ liệu mẫu (generateData):
- *    - Reset bảng books qua API action `reset`.
- *    - Lặp chèn dữ liệu theo khối (chunkSize = 50.000 dòng/lần) qua API action `gen`.
- *    - Cập nhật thanh tiến trình #progressBar theo từng lô cho tới khi đạt 100%.
- * 
- * 4. Chạy kiểm thử so sánh (runBenchmark):
- *    - Gửi yêu cầu đo lường (algo, scenario) qua API action `run`.
- *    - Nhận thời gian thực thi (A: Không index vs B: Có index), dung lượng index và EXPLAIN.
- *    - Gọi `renderBenchmarkResult()` để chèn card kết quả và biểu đồ thanh (bar visualizer) lên đầu danh sách.
- * ============================================================================
- */
-
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
-  String(s).replace(
+  String(s ?? '').replace(
     /[&<>]/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])
   );
@@ -38,12 +9,12 @@ const fmtTime = (ms) =>
   ms >= 1 ? ms.toFixed(1) + ' ms' : (ms * 1000).toFixed(0) + ' µs';
 
 const fmtBytes = (bytes) => {
-  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
-  if (bytes >= 1024) return (bytes / 1024).toFixed(0) + ' KB';
-  return bytes + ' B';
+  const val = Number(bytes) || 0;
+  if (val >= 1048576) return (val / 1048576).toFixed(1) + ' MB';
+  if (val >= 1024) return (val / 1024).toFixed(0) + ' KB';
+  return val + ' B';
 };
 
-// Dữ liệu thuật toán được nạp từ algorithms-data.js (fallback an toàn nếu chưa load)
 const ALGOS_REF = typeof ALGORITHMS !== 'undefined' ? ALGORITHMS : {};
 
 let ROWS = 0;
@@ -58,7 +29,6 @@ let CONFIG = {
   ]
 };
 
-// Cập nhật trạng thái kết nối Database trên Header
 function updateDbBadge(status, text) {
   const badge = $('#dbBadge');
   const txt = $('#dbStatusText');
@@ -66,14 +36,12 @@ function updateDbBadge(status, text) {
   txt.textContent = text;
 }
 
-// Cập nhật trạng thái từng bảng điều khiển
 function setStatus(elementId, text, type = '') {
   const el = $(elementId);
   el.textContent = text;
   el.className = 'status-msg ' + type;
 }
 
-// Khóa / Mở nút thao tác khi đang bận
 function setBusy(isBusy) {
   $('#genBtn').disabled = isBusy;
   $('#runBtn').disabled = isBusy || ROWS === 0;
@@ -82,7 +50,6 @@ function setBusy(isBusy) {
   $('#scn').disabled = isBusy;
 }
 
-// Wrapper gọi Backend API
 async function api(action, data = {}) {
   const endpoint = CONFIG.apiEndpoint || 'api.php';
   const res = await fetch(endpoint, {
@@ -103,12 +70,10 @@ async function api(action, data = {}) {
   return json;
 }
 
-// Hiển thị lý thuyết và nạp kịch bản khi người dùng đổi thuật toán
 function updateSelectedAlgorithm() {
   const key = $('#algoSelect').value;
   const algo = ALGOS_REF[key] || ALGOS_REF.btree || {};
 
-  // Cập nhật thẻ Knowledge
   $('#algoTitle').textContent = `Hiểu nhanh về ${algo.name || key}`;
   $('#algoBadge').textContent = algo.badge || 'Đang hoạt động';
   $('#algoBadge').style.background = 'var(--color-accent)';
@@ -142,17 +107,21 @@ function updateSelectedAlgorithm() {
     </div>
   `;
 
-  // Cập nhật danh sách kịch bản tương ứng với thuật toán
   const scnSelect = $('#scn');
   const scenarios = BACKEND_SCENARIOS[key] || [];
 
   if (scenarios.length > 0) {
     scnSelect.disabled = false;
     scnSelect.innerHTML = scenarios
-      .map((s) => `<option value="${s.key}">${esc(s.name)}</option>`)
+      .map((s) => `<option value="${esc(s.key)}">${esc(s.name)}</option>`)
       .join('');
     $('#runBtn').disabled = ROWS === 0;
-    setStatus('#runStatus', ROWS > 0 ? 'Sẵn sàng chạy kiểm thử so sánh.' : 'Cần tạo dữ liệu trước khi benchmark.');
+    setStatus(
+      '#runStatus',
+      ROWS > 0
+        ? 'Sẵn sàng chạy kiểm thử so sánh.'
+        : 'Cần tạo dữ liệu trước khi benchmark.'
+    );
   } else {
     scnSelect.disabled = true;
     scnSelect.innerHTML = `<option value="" disabled selected>(Không có kịch bản)</option>`;
@@ -161,7 +130,6 @@ function updateSelectedAlgorithm() {
   }
 }
 
-// 1. Logic tạo dữ liệu theo lô (Batch Generation)
 async function generateData() {
   const targetRows = +$('#size').value;
   const chunkSize = CONFIG.chunkSize || 50000;
@@ -193,7 +161,11 @@ async function generateData() {
 
     ROWS = targetRows;
     updateDbBadge('ready', `${ROWS.toLocaleString('vi-VN')} dòng trong DB`);
-    setStatus('#genStatus', `Đã tạo thành công ${ROWS.toLocaleString('vi-VN')} dòng sách!`, 'success');
+    setStatus(
+      '#genStatus',
+      `Đã tạo thành công ${ROWS.toLocaleString('vi-VN')} dòng sách!`,
+      'success'
+    );
     updateSelectedAlgorithm();
   } catch (err) {
     setStatus('#genStatus', 'Lỗi: ' + err.message, 'err');
@@ -204,7 +176,6 @@ async function generateData() {
   }
 }
 
-// 2. Logic chạy kiểm thử so sánh (Benchmark)
 async function runBenchmark() {
   const algoKey = $('#algoSelect').value;
   const scenarioKey = $('#scn').value;
@@ -220,7 +191,7 @@ async function runBenchmark() {
       '#runStatus',
       res.metricType === 'join'
         ? 'Kiểm thử JOIN hoàn tất! Các bảng tạm đã được dọn dẹp.'
-        : 'Kiểm thử hoàn tất! Index mẫu đã tự động được dọn dẹp.',
+        : 'Kiểm thử hoàn tất! Index và bảng tạm đã tự động được dọn dẹp.',
       'success'
     );
   } catch (err) {
@@ -230,7 +201,6 @@ async function runBenchmark() {
   }
 }
 
-// 3. Render kết quả đo lường trực quan lên DOM
 let runCount = 0;
 function renderBenchmarkResult(r) {
   const emptyState = $('#emptyState');
@@ -239,20 +209,22 @@ function renderBenchmarkResult(r) {
   runCount++;
   $('#resultsCount').textContent = `${runCount} lần chạy kiểm thử`;
 
-  const timeNoIndex = r.A.ms;
-  const timeWithIndex = r.B.ms;
-  const maxTime = Math.max(timeNoIndex, timeWithIndex);
+  const timeNoIndex = Number(r.A?.ms) || 0;
+  const timeWithIndex = Number(r.B?.ms) || 0;
+  const maxTime = Math.max(timeNoIndex, timeWithIndex, 0.0001);
 
   const widthNoIndex = Math.max(1, (timeNoIndex / maxTime) * 100).toFixed(1) + '%';
   const widthWithIndex = Math.max(1, (timeWithIndex / maxTime) * 100).toFixed(1) + '%';
 
   const ratio = timeWithIndex > 0 ? timeNoIndex / timeWithIndex : 1;
-  const slower = ratio < 1; // phía B chậm hơn phía A (có thể xảy ra với MRR khi dữ liệu nằm hết trong RAM)
+  const slower = ratio < 1;
   const shown = slower ? 1 / ratio : ratio;
   const speedup = shown.toFixed(shown >= 10 ? 0 : 1);
+
   const labelA = r.labelA || 'Không Index (Full Scan)';
   const labelB = r.labelB || 'Có ' + (r.algo_name || 'Chỉ mục');
   const algoLabel = r.algo_name || 'Chỉ mục';
+
   const indexMetricsHtml = r.metricType === 'join'
     ? ''
     : Number.isFinite(r.build_msA)
@@ -263,30 +235,33 @@ function renderBenchmarkResult(r) {
         <div class="stat-item"><span>INDEX_LENGTH B:</span><strong>${fmtBytes(r.index_bytesB)}</strong></div>
       `
       : `
-        <div class="stat-item"><span>Thời gian build index:</span><strong>${fmtTime(r.build_ms)}</strong></div>
-        <div class="stat-item"><span>Dung lượng chỉ mục:</span><strong>${fmtBytes(r.index_bytes)}</strong></div>
+        <div class="stat-item"><span>Thời gian build index:</span><strong>${fmtTime(r.build_ms ?? 0)}</strong></div>
+        <div class="stat-item"><span>Dung lượng chỉ mục:</span><strong>${fmtBytes(r.index_bytes ?? 0)}</strong></div>
       `;
-  const extraMetricsHtml = (r.metrics || []).map((metric) => `
-    <div class="stat-item"><span>${esc(metric.label)}</span><strong>${esc(metric.value)}</strong></div>
-  `).join('');
 
-  // Hiển thị câu lệnh SQL: nếu 2 câu khác nhau (như Full-text: LIKE vs MATCH) thì so sánh rõ ràng
+  const extraMetricsHtml = (r.metrics || [])
+    .map(
+      (metric) =>
+        `<div class="stat-item"><span>${esc(metric.label)}</span><strong>${esc(metric.value)}</strong></div>`
+    )
+    .join('');
+
   let sqlDisplayHtml = '';
   if (r.sqlA && r.sqlB && r.sqlA !== r.sqlB) {
     sqlDisplayHtml = `
       <div class="sql-compare-box">
         <div class="sql-sub-box">
-          <span class="sql-tag danger">${esc(r.labelA || 'Không Index (LIKE)')}:</span>
+          <span class="sql-tag danger">${esc(labelA)}:</span>
           <code>${esc(r.sqlA)}</code>
         </div>
         <div class="sql-sub-box">
-          <span class="sql-tag success">${esc(r.labelB || 'Có Index (MATCH)')}:</span>
+          <span class="sql-tag success">${esc(labelB)}:</span>
           <code>${esc(r.sqlB)}</code>
         </div>
       </div>
     `;
   } else {
-    sqlDisplayHtml = `<div class="sql-box">${esc(r.sql || r.sqlB)}</div>`;
+    sqlDisplayHtml = `<div class="sql-box">${esc(r.sql || r.sqlB || '')}</div>`;
   }
 
   const card = document.createElement('article');
@@ -301,7 +276,7 @@ function renderBenchmarkResult(r) {
           [${esc(algoLabel)}] ${esc(r.name)}
         </h3>
         <div class="result-meta-badge">
-          Dữ liệu: <strong>${r.n.toLocaleString('vi-VN')} dòng</strong> · Kết quả: <strong>~${r.A.rows} dòng</strong>
+          Dữ liệu: <strong>${Number(r.n || 0).toLocaleString('vi-VN')} dòng</strong> · Kết quả: <strong>~${esc(r.A?.rows ?? 0)} dòng</strong>
         </div>
       </div>
       <div class="speedup-badge">
@@ -334,18 +309,18 @@ function renderBenchmarkResult(r) {
       ${extraMetricsHtml}
       <div class="stat-item">
         <span>Độ chính xác:</span>
-        <strong>Lặp ${r.A.n} &amp; ${r.B.n} lần (đã bù trừ round-trip)</strong>
+        <strong>Lặp ${esc(r.A?.n ?? 0)} &amp; ${esc(r.B?.n ?? 0)} lần (đã bù trừ round-trip)</strong>
       </div>
       ${r.note ? `<div class="stat-item"><span>Ghi chú:</span><strong>${esc(r.note)}</strong></div>` : ''}
     </div>
 
     <div class="explain-grid">
       <div class="explain-col">
-        <h4>${esc(r.planTitleA || 'Kế hoạch thực thi (EXPLAIN khi chưa đánh index)')}</h4>
+        <h4>${esc(r.planTitleA || 'Kế hoạch thực thi (EXPLAIN phía A)')}</h4>
         <pre>${esc(r.planA)}</pre>
       </div>
       <div class="explain-col">
-        <h4>${esc(r.planTitleB || 'Kế hoạch thực thi (EXPLAIN với ' + algoLabel + ')')}</h4>
+        <h4>${esc(r.planTitleB || 'Kế hoạch thực thi (EXPLAIN phía B)')}</h4>
         <pre>${esc(r.planB)}</pre>
       </div>
     </div>
@@ -354,7 +329,6 @@ function renderBenchmarkResult(r) {
   $('#resultsList').prepend(card);
 }
 
-// Xóa lịch sử kết quả
 function clearResults() {
   runCount = 0;
   $('#resultsCount').textContent = 'Chưa có lượt chạy nào';
@@ -370,22 +344,16 @@ function clearResults() {
   `;
 }
 
-// Khởi chạy ứng dụng
 async function init() {
   $('#genBtn').onclick = generateData;
   $('#runBtn').onclick = runBenchmark;
   $('#clearBtn').onclick = clearResults;
   $('#algoSelect').onchange = updateSelectedAlgorithm;
 
-  // Render các thuật toán và kỹ thuật vào dropdown
   $('#algoSelect').innerHTML = Object.entries(ALGOS_REF)
-    .map(
-      ([key, algo]) =>
-        `<option value="${key}">${esc(algo.name)}</option>`
-    )
+    .map(([key, algo]) => `<option value="${esc(key)}">${esc(algo.name)}</option>`)
     .join('');
 
-  // Đọc config.json nếu có
   try {
     const configRes = await fetch('config.json');
     if (configRes.ok) {
@@ -394,13 +362,11 @@ async function init() {
     }
   } catch (_) {}
 
-  // Lấy dữ liệu meta từ backend
   try {
     const meta = await api('meta');
     ROWS = meta.rows || 0;
     BACKEND_SCENARIOS = meta.scenarios || {};
 
-    // Cập nhật trạng thái DB và giao diện theo thuật toán đang chọn
     if (ROWS > 0) {
       updateDbBadge('ready', `${ROWS.toLocaleString('vi-VN')} dòng sẵn sàng`);
       setStatus('#genStatus', `Bảng hiện có ${ROWS.toLocaleString('vi-VN')} dòng sách.`);
