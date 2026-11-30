@@ -1,16 +1,9 @@
 <?php
-/**
- * Sinh mã ISBN giả lập ngẫu nhiên nhưng có tính xác định theo id
- */
 function isbnOf($i)
 {
   return str_pad((string)(($i * 48271) % 2147483647), 10, '0', STR_PAD_LEFT);
 }
 
-/**
- * Tạo câu truy vấn khoảng ngẫu nhiên, độ rộng = $frac của miền giá trị.
- * Mỗi lần gọi ra một khoảng MỚI để hai phía đo đều phải đọc trang chưa nằm trong cache.
- */
 function mrrPriceRange($frac)
 {
   return function ($n) use ($frac) {
@@ -71,7 +64,7 @@ $ALGOS = [
     ]
   ],
   'fulltext' => [
-    'label' => 'Full-Text Index',
+    'label' => 'Full-Text Index (Inverted Index & BM25)',
     'scenarios' => [
       'ft_word' => [
         'name'       => 'Tìm từ đơn trong tên sách (MATCH AGAINST vs LIKE)',
@@ -105,7 +98,73 @@ $ALGOS = [
           return "SELECT SQL_NO_CACHE id,title,author FROM books WHERE MATCH(title) AGAINST('\"$p\"' IN BOOLEAN MODE)";
         }
       ],
+      'ft_bm25_ranking' => [
+        'name'       => 'Tìm kiếm ngôn ngữ tự nhiên & Xếp hạng điểm BM25 (Top 20)',
+        'index'      => 'idx_books_ft_title',
+        'col'        => 'title',
+        'index_type' => 'FULLTEXT',
+        'labelA'     => 'Không Index: LIKE \'%\' (không điểm BM25)',
+        'labelB'     => 'Inverted Index + Điểm BM25 (Top 20)',
+        'query_no_index' => function ($n) {
+          $queries = ['Hành trình Mùa thu', 'Ký ức Biển xanh', 'Giấc mơ Thành phố'];
+          $q = $queries[array_rand($queries)];
+          $parts = explode(' ', $q);
+          return "SELECT SQL_NO_CACHE id,title,author,0 AS score FROM books WHERE title LIKE '%{$parts[0]}%' AND title LIKE '%{$parts[1]}%' LIMIT 20";
+        },
+        'query_with_index' => function ($n, $sqlNoIndex) {
+          preg_match("/LIKE '%(.*?)%' AND title LIKE '%(.*?)%'/", $sqlNoIndex, $m);
+          $phrase = trim(($m[1] ?? 'Hành trình') . ' ' . ($m[2] ?? 'Mùa thu'));
+          return "SELECT SQL_NO_CACHE id,title,author,MATCH(title) AGAINST('$phrase' IN NATURAL LANGUAGE MODE) AS bm25_score FROM books WHERE MATCH(title) AGAINST('$phrase' IN NATURAL LANGUAGE MODE) LIMIT 20";
+        }
+      ],
     ]
+  ],
+  'keyset' => [
+    'label' => 'Keyset Pagination (Phân trang bằng con trỏ)',
+    'scenarios' => [
+      'keyset_mid_page' => [
+        'name'            => 'Phân trang giữa bảng (~50% dữ liệu): LIMIT offset, 20 vs WHERE id > last_id',
+        'mode'            => 'query_compare',
+        'use_existing_pk' => true,
+        'index'           => 'PRIMARY',
+        'col'             => 'id (PRIMARY KEY)',
+        'labelA'          => 'OFFSET giữa bảng: LIMIT offset, 20',
+        'labelB'          => 'Keyset Pagination: WHERE id > last_id LIMIT 20',
+        'planTitleA'      => 'EXPLAIN – LIMIT offset, 20 (quét bỏ qua 50% bản ghi đầu)',
+        'planTitleB'      => 'EXPLAIN – WHERE id > last_id LIMIT 20 (B+ Tree nhảy thẳng mốc)',
+        'note'            => 'Dùng trực tiếp PRIMARY KEY (id); Keyset Pagination không phải đếm bỏ qua các trang trước.',
+        'query_no_index'  => function ($n) {
+          $offset = max(20, (int)round($n * 0.5) - random_int(0, 100));
+          return "SELECT SQL_NO_CACHE id,title,author,price FROM books ORDER BY id ASC LIMIT $offset, 20";
+        },
+        'query_with_index' => function ($n, $sqlA) {
+          preg_match('/LIMIT (\d+), 20/', $sqlA, $m);
+          $lastId = (int)($m[1] ?? max(1, (int)round($n * 0.5)));
+          return "SELECT SQL_NO_CACHE id,title,author,price FROM books WHERE id > $lastId ORDER BY id ASC LIMIT 20";
+        },
+      ],
+      'keyset_deep_page' => [
+        'name'            => 'Phân trang sâu (~90% bảng): LIMIT offset, 20 vs WHERE id > last_id',
+        'mode'            => 'query_compare',
+        'use_existing_pk' => true,
+        'index'           => 'PRIMARY',
+        'col'             => 'id (PRIMARY KEY)',
+        'labelA'          => 'OFFSET cuối bảng: LIMIT offset, 20',
+        'labelB'          => 'Keyset Pagination: WHERE id > last_id LIMIT 20',
+        'planTitleA'      => 'EXPLAIN – LIMIT offset, 20 (đếm bỏ qua hàng trăm nghìn dòng)',
+        'planTitleB'      => 'EXPLAIN – WHERE id > last_id LIMIT 20 (B+ Tree nhảy thẳng mốc)',
+        'note'            => 'Dùng trực tiếp PRIMARY KEY (id); thời gian truy vấn giữ ổn định ở các trang sâu.',
+        'query_no_index'  => function ($n) {
+          $offset = max(20, (int)round($n * 0.9) - random_int(0, 100));
+          return "SELECT SQL_NO_CACHE id,title,author,price FROM books ORDER BY id ASC LIMIT $offset, 20";
+        },
+        'query_with_index' => function ($n, $sqlA) {
+          preg_match('/LIMIT (\d+), 20/', $sqlA, $m);
+          $lastId = (int)($m[1] ?? max(1, (int)round($n * 0.9)));
+          return "SELECT SQL_NO_CACHE id,title,author,price FROM books WHERE id > $lastId ORDER BY id ASC LIMIT 20";
+        },
+      ],
+    ],
   ],
   'rtree' => [
     'label' => 'R-tree (Spatial Index)',
@@ -163,9 +222,6 @@ $ALGOS = [
       ],
     ]
   ],
-
-  // ===== PHẦN 4 (SARGable Query) + PHẦN 9 (Multi-Range Read) =====
-  // Kịch bản có khóa 'mode' được xử lý bằng runSpecialMode() trong api.php
   'sargable' => [
     'label' => 'SARGable Query',
     'scenarios' => [
