@@ -1,6 +1,3 @@
-// Dữ liệu kiến thức và đặc tính của 4 thuật toán chỉ mục (B-tree, Hash, Full-Text, R-tree)
-// File này lưu trữ dữ liệu tĩnh, giúp script.js gọn gàng và chỉ tập trung vào xử lý logic / UI.
-
 const ALGORITHMS = {
   btree: {
     name: 'B-tree Index',
@@ -34,18 +31,33 @@ const ALGORITHMS = {
     ]
   },
   fulltext: {
-    name: 'Full-Text Index',
+    name: 'Full-Text Index (Inverted Index & BM25)',
     badge: 'Đang hoạt động',
     ready: true,
-    summary: '<strong>Full-Text Index</strong> phân tách văn bản thành các từ tố (tokens) và lập danh mục chỉ mục đảo (Inverted Index), cho phép tìm kiếm từ ngữ tự nhiên cực nhanh thay vì quét chậm bằng <code>LIKE \'%...%\'</code>.',
+    summary: '<strong>Full-Text Index</strong> phân tách văn bản thành các từ tố (tokens), loại bỏ từ dừng (stopwords), xây dựng chỉ mục nghịch đảo (Inverted Index) trỏ ngược về danh sách bản ghi và tính điểm độ phù hợp bằng thuật toán <strong>BM25</strong>.',
     pros: [
-      'Tìm kiếm từ đơn hoặc cụm từ tức thì bằng cú pháp <code>MATCH(...) AGAINST(...)</code>.',
-      'Tốc độ vượt trội (nhanh hơn hàng chục đến hàng trăm lần) so với quét tuần tự <code>LIKE \'%từ%\'</code>.',
+      'Tìm kiếm từ đơn, cụm từ hoặc câu tự nhiên tức thì bằng cú pháp <code>MATCH(...) AGAINST(...)</code> thay vì quét chậm <code>LIKE \'%...%\'</code>.',
+      'Tự động chấm điểm độ liên quan theo <strong>BM25</strong> trong <code>NATURAL LANGUAGE MODE</code> để xếp hạng kết quả khớp nhất lên đầu.',
       'Hỗ trợ tìm kiếm theo toán tử Boolean (<code>+từ_bắt_buộc</code>, <code>-từ_loại_trừ</code>, <code>"cụm từ"</code>).'
     ],
     cons: [
       'Chỉ áp dụng cho các cột kiểu chuỗi văn bản (<code>VARCHAR</code>, <code>TEXT</code>).',
-      'Tốn tài nguyên tạo và cập nhật danh mục từ tố đảo; bỏ qua các từ dừng (stopwords).'
+      'Tốn tài nguyên tạo và cập nhật danh mục từ tố đảo; bỏ qua các từ dừng (stopwords) và từ ngắn dưới ngưỡng cấu hình.'
+    ]
+  },
+  keyset: {
+    name: 'Keyset Pagination (Phân trang bằng con trỏ)',
+    badge: 'Đang hoạt động',
+    ready: true,
+    summary: '<strong>Keyset Pagination</strong> thay thế cú pháp <code>LIMIT offset, count</code> truyền thống bằng điều kiện lọc theo mốc khóa cuối cùng của trang trước (<code>WHERE id &gt; last_id LIMIT 20</code>), giúp B+ Tree nhảy thẳng đến trang dữ liệu thay vì đếm bỏ qua hàng triệu bản ghi đầu.',
+    pros: [
+      'Hiệu năng ổn định ở độ phức tạp <code>O(log n)</code> bất kể phân trang đầu bảng, giữa bảng hay sâu cuối bảng.',
+      'Tránh trùng lặp hoặc bỏ sót bản ghi khi dữ liệu thay đổi trong lúc chuyển trang.',
+      'Tận dụng trực tiếp <code>PRIMARY KEY</code> có sẵn mà không cần tạo thêm index phụ.'
+    ],
+    cons: [
+      'Không hỗ trợ nhảy trực tiếp đến một số trang bất kỳ (ví dụ trang 500), chỉ phù hợp với <em>Trang trước / Trang sau</em> hoặc cuộn vô hạn.',
+      'Cột dùng làm con trỏ cần có tính duy nhất và thứ tự sắp xếp đồng nhất.'
     ]
   },
   rtree: {
@@ -63,7 +75,6 @@ const ALGORITHMS = {
       'Chi phí tính toán tái cấu trúc cây khi chèn/sửa/xoá (INSERT/UPDATE) dữ liệu không gian tương đối cao.'
     ]
   },
-  // ===== PHẦN 4 (SARGable Query) + PHẦN 9 (Multi-Range Read) =====
   sargable: {
     name: 'SARGable Query',
     badge: 'Đang hoạt động',
